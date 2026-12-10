@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS formal_cuts (
     book_no TEXT NOT NULL,
     version INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'draft',
+    quarantine_id INTEGER REFERENCES quarantine_batches(id),
     promoted_at TEXT
 );
 
@@ -74,11 +75,35 @@ CREATE TABLE IF NOT EXISTS scrap_blocks (
 CREATE TABLE IF NOT EXISTS thermal_samples (
     id INTEGER PRIMARY KEY,
     loom_id INTEGER NOT NULL,
+    shift_id TEXT,
+    temp_c INTEGER NOT NULL DEFAULT 0,
+    temp_threshold_c INTEGER NOT NULL DEFAULT 85,
     mem_kb INTEGER NOT NULL,
     threshold_kb INTEGER NOT NULL,
     xor_digest_hex TEXT NOT NULL,
+    thermal_over INTEGER NOT NULL DEFAULT 0,
+    mem_over INTEGER NOT NULL DEFAULT 0,
+    breach INTEGER NOT NULL DEFAULT 0,
     kit_green INTEGER NOT NULL DEFAULT 0,
     sampled_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS quarantine_batches (
+    id INTEGER PRIMARY KEY,
+    loom_id INTEGER NOT NULL,
+    shift_id TEXT NOT NULL,
+    trace_id INTEGER REFERENCES cut_traces(id),
+    reason_code TEXT NOT NULL DEFAULT 'thermal_over',
+    state TEXT NOT NULL DEFAULT 'held',
+    thermal_over INTEGER NOT NULL DEFAULT 0,
+    mem_over INTEGER NOT NULL DEFAULT 0,
+    peak_temp_c INTEGER NOT NULL DEFAULT 0,
+    peak_mem_kb INTEGER NOT NULL DEFAULT 0,
+    sample_count INTEGER NOT NULL DEFAULT 1,
+    opened_sample_id INTEGER,
+    released_at TEXT,
+    booked_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS weave_logs (
@@ -115,11 +140,41 @@ CREATE TABLE IF NOT EXISTS cut_runs (
 """
 
 
+def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """对已存在的旧库补列 — 新建表由 SCHEMA_SQL 的 IF NOT EXISTS 负责。"""
+    thermal_cols = _column_names(conn, "thermal_samples")
+    thermal_adds = {
+        "shift_id": "TEXT",
+        "temp_c": "INTEGER NOT NULL DEFAULT 0",
+        "temp_threshold_c": "INTEGER NOT NULL DEFAULT 85",
+        "thermal_over": "INTEGER NOT NULL DEFAULT 0",
+        "mem_over": "INTEGER NOT NULL DEFAULT 0",
+        "breach": "INTEGER NOT NULL DEFAULT 0",
+    }
+    for name, decl in thermal_adds.items():
+        if name not in thermal_cols:
+            conn.execute(f"ALTER TABLE thermal_samples ADD COLUMN {name} {decl}")
+
+    formal_cols = _column_names(conn, "formal_cuts")
+    if "quarantine_id" not in formal_cols:
+        conn.execute("ALTER TABLE formal_cuts ADD COLUMN quarantine_id INTEGER")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_formal_quarantine_once "
+        "ON formal_cuts(quarantine_id) WHERE quarantine_id IS NOT NULL"
+    )
+    conn.commit()
+
+
 def init_schema(conn: sqlite3.Connection | None = None) -> None:
     own = conn is None
     c = conn or connect()
     try:
         c.executescript(SCHEMA_SQL)
+        migrate(c)
         c.commit()
     finally:
         if own:

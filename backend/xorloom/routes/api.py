@@ -75,11 +75,16 @@ class FormalBody(BaseModel):
     trace_id: int
     book_no: str
     version: int = 2
+    loom_id: int | None = None
+    shift_id: str | None = None
 
 
 @router.post("/api/spindle/formal/propose")
 def formal_propose(body: FormalBody, user=Depends(require_user)) -> dict[str, Any]:
-    return formal_book.propose_book(body.trace_id, body.book_no, body.version)
+    return formal_book.propose_book(
+        body.trace_id, body.book_no, body.version,
+        loom_id=body.loom_id, shift_id=body.shift_id,
+    )
 
 
 @router.get("/api/spindle/formal")
@@ -102,17 +107,77 @@ def heat_board(user=Depends(require_user)) -> list[dict[str, Any]]:
     return thermal_service.board_rows()
 
 
+@router.get("/api/heat/kit/{loom_id}")
+def heat_kit(loom_id: int, user=Depends(require_user)) -> dict[str, Any]:
+    status = thermal_service.latest_kit_status(loom_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="该织机尚无采样")
+    return status
+
+
 class HeatSampleBody(BaseModel):
     loom_id: int
     mem_kb: int
     threshold_kb: int = 1024
+    temp_c: int = 0
+    temp_threshold_c: int = 85
+    shift_id: str | None = None
+    trace_id: int | None = None
     chunk_hex: list[str] = Field(default_factory=list)
 
 
 @router.post("/api/heat/sample")
 def heat_sample(body: HeatSampleBody, user=Depends(require_user)) -> dict[str, Any]:
     chunks = [bytes.fromhex(h) for h in body.chunk_hex if h]
-    return thermal_service.sample_memory(body.loom_id, body.mem_kb, body.threshold_kb, chunks)
+    return thermal_service.sample_thermal(
+        body.loom_id, body.mem_kb, body.threshold_kb, chunks,
+        temp_c=body.temp_c, temp_threshold_c=body.temp_threshold_c,
+        shift_id=body.shift_id, trace_id=body.trace_id,
+    )
+
+
+@router.get("/api/heat/quarantine")
+def heat_quarantine(user=Depends(require_user)) -> list[dict[str, Any]]:
+    return thermal_service.list_quarantine()
+
+
+class ReleaseBody(BaseModel):
+    quarantine_id: int
+
+
+@router.post("/api/heat/quarantine/release")
+def heat_release(body: ReleaseBody, user=Depends(require_user)) -> dict[str, Any]:
+    result = thermal_service.release_quarantine(body.quarantine_id)
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result)
+    return result
+
+
+class StressBody(BaseModel):
+    loom_id: int
+    shift_id: str | None = None
+    cycles: int = Field(default=60, ge=1, le=2000)
+    time_budget_s: float = Field(default=5.0, gt=0, le=60.0)
+
+
+@router.post("/api/heat/stress")
+def heat_stress(body: StressBody, user=Depends(require_user)) -> dict[str, Any]:
+    """压测循环：正常-尖峰-回落波形，验证进程不崩、采样耗时守预算。"""
+    samples: list[dict[str, Any]] = []
+    shift_id = body.shift_id or f"LOOM-STRESS-{body.loom_id}"
+    for i in range(body.cycles):
+        spike = i % 3 == 1  # 正常 -> 尖峰 -> 回落 三段波形
+        samples.append({
+            "mem_kb": 2048 if spike else 512,
+            "threshold_kb": 1024,
+            "temp_c": 97 if spike else 60,
+            "temp_threshold_c": 85,
+            "chunks": [bytes([0xAA ^ (i & 0xFF)])],
+            "shift_id": shift_id,
+        })
+    return thermal_service.stress_cycle(
+        body.loom_id, samples, time_budget_s=body.time_budget_s
+    )
 
 
 @router.get("/api/versions")

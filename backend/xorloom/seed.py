@@ -68,8 +68,10 @@ def bootstrap_database() -> dict:
         (feed_id, "demo_box", "种子废块演示"),
     )
     conn.execute(
-        "INSERT INTO thermal_samples(loom_id, mem_kb, threshold_kb, xor_digest_hex, kit_green) VALUES (?,?,?,?,?)",
-        (1, 640, 1024, stream[-16:].hex(), 0),
+        "INSERT INTO thermal_samples(loom_id, shift_id, temp_c, temp_threshold_c, mem_kb, "
+        "threshold_kb, xor_digest_hex, thermal_over, mem_over, breach, kit_green) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (1, "LOOM-1", 58, 85, 640, 1024, stream[-16:].hex(), 0, 0, 0, 1),
     )
     conn.execute(
         "INSERT INTO loom_sessions(loom_name, buffer_token, active) VALUES (?,?,?)",
